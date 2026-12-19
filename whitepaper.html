@@ -1,0 +1,911 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Raptyra Technical Whitepaper  -  Distributed Block Storage over NVMe/TCP (Replication &amp; Erasure Coding)</title>
+  <meta name="description" content="Raptyra distributed block storage technical whitepaper: architecture, NVMe/TCP quorum data path, content scrub, and verified benchmarks." />
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.12);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --code-bg: #0f172a;
+      --code-text: #e2e8f0;
+      --shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.12);
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+    }
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-alt: #1e293b;
+      --border: #263348;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --code-bg: #020617;
+      --code-text: #e2e8f0;
+      --shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Progress bar */
+    #read-progress {
+      position: fixed;
+      top: 0; left: 0; height: 3px; width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--green));
+      z-index: 100;
+      transition: width 80ms linear;
+    }
+
+    /* Top utility bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 0.7rem 1.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      text-decoration: none;
+    }
+    .brand-mark {
+      width: 26px; height: 26px; border-radius: 7px;
+      background: linear-gradient(135deg, var(--accent), #0284c7);
+      display: grid; place-items: center;
+      color: #fff; font-size: 0.85rem; font-weight: 800;
+    }
+    .brand-sub { color: var(--text-muted); font-weight: 500; font-size: 0.88rem; }
+    .topbar-actions { display: flex; align-items: center; gap: 0.55rem; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      padding: 0.4rem 0.75rem;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 140ms ease;
+    }
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    /* Layout */
+    .layout {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 2rem 1.5rem 4rem;
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      gap: 2.5rem;
+      align-items: start;
+    }
+
+    /* Sidebar TOC */
+    .sidebar {
+      position: sticky;
+      top: 4.5rem;
+      max-height: calc(100vh - 5.5rem);
+      overflow-y: auto;
+      padding-right: 0.5rem;
+    }
+    .toc-title {
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin: 0 0 0.75rem 0.65rem;
+    }
+    .toc-list {
+      list-style: none;
+      margin: 0; padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .toc-list a {
+      display: block;
+      padding: 0.36rem 0.65rem;
+      border-radius: 7px;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      text-decoration: none;
+      border-left: 2px solid transparent;
+      transition: all 120ms ease;
+    }
+    .toc-list a:hover { color: var(--text); background: var(--surface-alt); }
+    .toc-list a.active {
+      color: var(--accent);
+      background: var(--accent-soft);
+      border-left-color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Article surface */
+    .article {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      padding: 2.8rem clamp(1.5rem, 4vw, 3.6rem);
+      min-width: 0;
+    }
+
+    /* Hero */
+    .hero {
+      padding-bottom: 2rem;
+      margin-bottom: 2rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.28rem 0.7rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-bottom: 1rem;
+    }
+    .hero h1 {
+      font-size: clamp(2rem, 3.6vw, 2.75rem);
+      line-height: 1.15;
+      letter-spacing: -0.03em;
+      margin: 0 0 0.6rem;
+    }
+    .hero-subtitle {
+      font-size: 1.2rem;
+      color: var(--text-secondary);
+      margin: 0 0 1.6rem;
+      font-weight: 500;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.85rem;
+      margin-top: 1.5rem;
+    }
+    .kpi {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.95rem 1rem;
+    }
+    .kpi-val {
+      font-size: 1.25rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-val.accent { color: var(--accent); }
+    .kpi-val.green { color: var(--green); }
+    .kpi-lbl {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      margin-top: 0.25rem;
+      line-height: 1.35;
+    }
+
+    /* Typography */
+    .article h2 {
+      font-size: 1.55rem;
+      letter-spacing: -0.02em;
+      margin: 2.4rem 0 0.9rem;
+      padding-top: 0.4rem;
+      scroll-margin-top: 5rem;
+    }
+    .article h3 {
+      font-size: 1.16rem;
+      letter-spacing: -0.01em;
+      margin: 1.7rem 0 0.65rem;
+      color: var(--text);
+      scroll-margin-top: 5rem;
+    }
+    .article p { margin: 0.85rem 0; color: var(--text-secondary); }
+    .article strong { color: var(--text); }
+    .article a { color: var(--accent); text-decoration: none; font-weight: 500; }
+    .article a:hover { text-decoration: underline; }
+    .article ul, .article ol { padding-left: 1.35rem; color: var(--text-secondary); margin: 0.85rem 0; }
+    .article li { margin: 0.42rem 0; }
+    .article code {
+      font-family: var(--font-mono);
+      font-size: 0.86em;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      padding: 0.12em 0.38em;
+      border-radius: 5px;
+      color: var(--text);
+    }
+    hr.section-divider { border: 0; border-top: 1px solid var(--border); margin: 2.2rem 0; }
+
+    /* Callouts */
+    .callout {
+      margin: 1.15rem 0;
+      padding: 0.95rem 1.15rem;
+      border-radius: 10px;
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+      color: var(--text-secondary);
+      font-size: 0.96rem;
+    }
+    .callout-insight {
+      border-left-color: var(--green);
+      background: var(--green-soft);
+    }
+    .callout-highlight {
+      border-left-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .callout-hero {
+      border-left-color: var(--amber);
+      background: var(--amber-soft);
+    }
+
+    /* Tables */
+    .table-wrap {
+      margin: 1.25rem 0;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+      font-variant-numeric: tabular-nums;
+    }
+    th {
+      background: var(--surface-alt);
+      color: var(--text);
+      font-weight: 700;
+      text-align: left;
+      padding: 0.72rem 0.95rem;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td {
+      padding: 0.68rem 0.95rem;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-secondary);
+      vertical-align: top;
+    }
+    tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: color-mix(in srgb, var(--surface-alt) 55%, transparent); }
+
+    /* Code blocks */
+    .code-wrap { position: relative; margin: 1.2rem 0; }
+    .code-lang {
+      position: absolute; top: 0.55rem; right: 0.85rem;
+      font-family: var(--font-mono); font-size: 0.72rem;
+      text-transform: uppercase; color: #94a3b8;
+    }
+    pre.code-block {
+      margin: 0;
+      background: var(--code-bg);
+      color: var(--code-text);
+      padding: 1.15rem 1.25rem;
+      border-radius: 12px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.85rem;
+      line-height: 1.55;
+      border: 1px solid var(--border);
+    }
+    pre.code-block code { background: none; border: 0; padding: 0; color: inherit; }
+
+    /* Diagrams */
+    .diagram-card {
+      margin: 1.6rem 0;
+      padding: 1.15rem;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+    .diagram-header {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .diagram-badge {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .diagram-title { font-weight: 700; font-size: 0.95rem; color: var(--text); }
+    .diagram-svg { width: 100%; height: auto; display: block; }
+    .diagram-card figcaption {
+      margin-top: 0.75rem;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+
+    /* SVG styles */
+    .svg-zone-primary { fill: var(--surface); stroke: var(--accent); stroke-width: 1.6; }
+    .svg-zone-muted { fill: var(--surface); stroke: var(--border); stroke-width: 1.4; }
+    .svg-zone-label { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; fill: var(--text-muted); }
+    .svg-zone-label-accent { fill: var(--accent); }
+    .svg-box { fill: var(--surface-alt); stroke: var(--border); stroke-width: 1.4; }
+    .svg-box-accent { stroke: var(--accent); stroke-width: 1.6; }
+    .svg-box-green { fill: var(--green-soft); stroke: var(--green); stroke-width: 1.5; }
+    .svg-box-title { font-size: 13px; font-weight: 700; fill: var(--text); }
+    .svg-box-sub { font-size: 11.5px; fill: var(--text-muted); }
+    .svg-box-code { font-size: 11.5px; font-family: var(--font-mono); fill: var(--accent); font-weight: 600; }
+    .svg-pill { fill: var(--green-soft); }
+    .svg-pill-text { font-size: 11px; font-weight: 700; fill: var(--green); }
+    .svg-pill-green-text { font-size: 11.5px; font-weight: 700; fill: var(--green); }
+    .svg-banner-green { fill: var(--green-soft); stroke: var(--green); stroke-width: 1.4; }
+    .svg-banner-green-text { font-size: 12.5px; font-weight: 700; fill: var(--green); }
+    .svg-edge-label { font-size: 11.5px; font-weight: 700; fill: var(--accent); }
+    .svg-edge-sub { font-size: 10.5px; fill: var(--text-muted); }
+    .svg-axis { font-size: 11px; fill: var(--text-muted); font-family: var(--font-mono); }
+    .svg-bar-val { font-size: 11px; fill: var(--text-muted); font-family: var(--font-mono); }
+    .svg-bar-val-strong { font-size: 11.5px; font-weight: 700; fill: var(--text); font-family: var(--font-mono); }
+    .svg-slot-full { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
+    .svg-slot-part { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.4; }
+    .svg-slot-green { fill: var(--green-soft); stroke: var(--green); stroke-width: 1.4; }
+    .svg-slot-txt { font-size: 11.5px; font-weight: 700; fill: var(--accent); }
+
+    .footer {
+      margin-top: 2.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 540px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+      .article { padding: 1.6rem 1.1rem; }
+    }
+    @media print {
+      #read-progress, .topbar, .sidebar { display: none !important; }
+      body { background: #fff; color: #000; }
+      .layout { display: block; padding: 0; }
+      .article { border: 0; box-shadow: none; padding: 0; }
+      .diagram-card, .table-wrap, .callout { break-inside: avoid; }
+      h2, h3 { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div id="read-progress"></div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">R</span>
+        <span>Raptyra</span>
+        <span class="brand-sub">Technical Whitepaper</span>
+      </a>
+      <div class="topbar-actions">
+        <a class="btn" href="https://raptyra.com/docs">Docs</a>
+        <button class="btn" id="theme-toggle" type="button" aria-label="Toggle color theme">Dark mode</button>
+        <button class="btn" type="button" onclick="window.print()">Print / Save PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout" id="top">
+    <aside class="sidebar" aria-label="Table of contents">
+      <div class="toc-title">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#1-executive-summary">1. Executive summary</a></li>
+        <li><a href="#2-why-distributed-block-storage-is-hard">2. Why distributed block storage is hard</a></li>
+        <li><a href="#3-architecture-data-plane-vs-control-plane">3. Architecture: data plane vs. control plane</a></li>
+        <li><a href="#4-data-path-and-durability-model">4. Data path and durability model</a></li>
+        <li><a href="#5-data-integrity-and-self-healing">5. Data integrity and self-healing</a></li>
+        <li><a href="#6-feature-reference">6. Feature reference</a></li>
+        <li><a href="#7-performance-and-benchmark-disclosures">7. Performance and benchmark disclosures</a></li>
+        <li><a href="#8-scalability">8. Scalability</a></li>
+        <li><a href="#9-availability-and-failure-behaviour">9. Availability and failure behaviour</a></li>
+        <li><a href="#10-day-2-operations-and-rolling-upgrades">10. Day-2 operations and rolling upgrades</a></li>
+        <li><a href="#11-space-efficiency-and-economics">11. Space efficiency and economics</a></li>
+        <li><a href="#12-security">12. Security</a></li>
+        <li><a href="#13-ecosystem-integrations">13. Ecosystem integrations</a></li>
+        <li><a href="#14-deployment-topology-sizing">14. Deployment topology &amp; sizing</a></li>
+        <li><a href="#15-limitations-and-non-goals">15. Limitations and non-goals</a></li>
+        <li><a href="#16-design-principles">16. Design principles</a></li>
+        <li><a href="#further-reading">Further reading</a></li>
+      </ul>
+    </aside>
+
+    <article class="article">
+      <div class="hero">
+        <div class="hero-eyebrow">Architecture &amp; Benchmark Whitepaper</div>
+        <h1>Raptyra Technical Whitepaper</h1>
+        <p class="hero-subtitle">Distributed, Synchronously Replicated Block Storage over NVMe/TCP</p>
+        <aside class="callout callout-hero"><strong>At a glance:</strong> Raptyra turns standard Linux servers and NVMe drives into shared, self-healing block storage with <strong>local-NVMe-class tail latency</strong> (<code>241 µs</code> p50 / <code>362 µs</code> p99 for 4 KB durable random writes at QD1, <code>186 µs</code> / <code>265 µs</code> host-tuned) and <strong>zero client-side kernel agents</strong>. Its core architectural rule is simple: <strong>keep the control plane and metadata store strictly off the I/O path.</strong></aside>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-val accent">241 µs / 186 µs</div>
+            <div class="kpi-lbl">4 KB QD1 durable write p50 (untuned / host-tuned)</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val accent">214 K IOPS</div>
+            <div class="kpi-lbl">4 KB random write (QD32×4, 1 client, 3 targets)</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val green">W = 2 of 3</div>
+            <div class="kpi-lbl">Durable flash quorum before ACK, AES-256-XTS on</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val green">Off-Path</div>
+            <div class="kpi-lbl">Control plane &amp; etcd never sit on guest I/O</div>
+          </div>
+        </div>
+      </div>
+
+      <h2 id="1-executive-summary">1. Executive summary</h2>
+<p>Raptyra is a distributed, synchronously replicated block-storage system written in Rust. It presents standard <code>/dev/nvmeXn1</code> block devices to Linux hosts, virtual machines, and Kubernetes pods over <strong>NVMe/TCP</strong>, while storing data redundantly across a cluster of storage nodes so that a drive - or an entire server - can fail without losing a single acknowledged write or taking volumes offline.</p>
+<h3 id="who-it-is-built-for">Who it is built for</h3>
+<ul><li><strong>Databases and latency-sensitive VMs</strong> whose commit path is gated by small, synchronous (<code>O_DIRECT</code> / <code>fsync</code>) queue-depth-1 writes - where milliseconds feel slow, but a couple hundred microseconds feel local.</li><li><strong>Operators who refuse silent corruption or fragile upgrades</strong> and need byte-level verification across replicas, strict power-loss durability guarantees, and zero-downtime rolling upgrades.</li><li><strong>Infrastructure teams running standard Linux</strong> who want native in-kernel NVMe/TCP multipath rather than proprietary out-of-tree kernel modules.</li></ul>
+<h3 id="key-numbers-and-capabilities">Key numbers and capabilities</h3>
+<div class="table-wrap"><table><thead><tr><th>Dimension</th><th>Raptyra Specification &amp; Measured Behaviour</th></tr></thead><tbody><tr><td><strong>Transport &amp; Client</strong></td><td>Standard <strong>NVMe/TCP</strong> with native Linux multipath; zero client-side daemon or custom kernel module</td></tr><tr><td><strong>QD1 Write Latency</strong></td><td><strong>241 µs p50 / 362 µs p99</strong> (<code>4 KiB</code> random write, <code>N=3, W=2</code> durable quorum, encrypted at rest, untuned client); <strong>186 µs p50 / 265 µs p99</strong> on a host-tuned 4-node cluster (<a href="#7-performance-and-benchmark-disclosures">§7</a>)</td></tr><tr><td><strong>QD1 Read Latency</strong></td><td><strong>179 µs p50 / 297 µs p99</strong> (<code>4 KiB</code> random read, <code>N=3</code>, untuned client)</td></tr><tr><td><strong>Throughput</strong></td><td><strong>214 K IOPS</strong> (<code>4 KiB</code> random write, QD32 × 4) from a single client across 3 targets; scales horizontally with target count</td></tr><tr><td><strong>Durability Model</strong></td><td>A write is acknowledged <strong>only after hitting persistent flash on a quorum</strong> (<code>W=2</code> of <code>N=3</code>)</td></tr><tr><td><strong>Redundancy</strong></td><td>Configurable synchronous replication <code>RF &gt;= 1</code> (<code>1–5</code> standard, default <code>N=3</code>) <strong>plus</strong> per-volume dual-parity Reed–Solomon erasure coding (<code>EC22</code> <code>2+2</code> on <code>5+</code> hosts, <code>EC42</code> <code>4+2</code> on <code>6+</code> hosts, <code>EC82</code> <code>8+2</code> on <code>10+</code> hosts, tolerating <code>2</code> simultaneous host failures across 5-voter Placement Group Raft consensus)</td></tr><tr><td><strong>Integrity</strong></td><td>Background byte-level <strong>content &amp; parity scrub</strong> with strict per-OSD coverage watermarks &amp; proof-based self-healing; <strong>IEEE 1619 AES-256-XTS</strong> per <code>4 KiB</code> sector + <strong>128-bit HMAC-SHA-256</strong> on replicated compressed blobs, and <strong>per-cell <code>AES-256-GCM</code></strong> authenticated encryption on erasure-coded extents</td></tr><tr><td><strong>Space Efficiency</strong></td><td>Thin provisioning (<code>O(1)</code> up to <code>64 TiB</code>), <code>1.25×</code>–<code>2.00×</code> Reed–Solomon erasure coding, hot-write WAL overlay / cold-compact <code>lz4</code> &amp; <code>zstd</code>, sub-slot extent packing (<code>1/8</code> to <code>3/4</code>), packed <code>288 KiB</code> CoW snapshots (space reclaimed via delete + GC, not guest TRIM)</td></tr><tr><td><strong>Availability</strong></td><td>Control plane &amp; <code>etcd</code> sit off the data path; automatic fail-slow drive isolation &amp; primary diversion; gated rolling upgrades (<code>128–297 s</code> per-disk gate measured, enforcing the <code>&gt;= 1.8.81</code> erasure-coding downgrade floor) keep client I/O running</td></tr><tr><td><strong>Integrations</strong></td><td>OpenStack Cinder (<code>1.3.4</code>), Kubernetes CSI (<code>1.2.7</code>), bare Linux NVMe/TCP (<code>max_sectors_kb = 4096</code> full-stripe <code>4 MiB</code> I/O), HTTPS REST API, Web UI, Prometheus &amp; Grafana</td></tr></tbody></table></div>
+<aside class="callout callout-highlight"><strong>The core architectural bet:</strong> Neither the frontend control plane nor <code>etcd</code> participates in guest reads or writes. Client I/O flows directly <code>Initiator → NVMe Target → Storage Daemons (OSDs)</code> and back. Every property in this paper - low tail latency, safe background maintenance, non-disruptive upgrades, and control-plane fault tolerance - follows from that single separation.</aside>
+<hr class="section-divider"/>
+<h2 id="2-why-distributed-block-storage-is-hard">2. Why distributed block storage is hard</h2>
+<aside class="callout callout-insight"><strong>In plain English:</strong> Fast systems often cheat on durability; safe systems often serialize through a bottleneck; simple systems often go offline during upgrades. Raptyra refuses all three shortcuts.</aside>
+<p>Block storage for databases and virtual machines must satisfy three competing demands at the same time:</p>
+<ol><li><strong>Local-NVMe-class tail latency.</strong> A database commit log does not issue 128 writes in parallel - it issues one 4 KB synchronous write, waits for the disk to flush, and only then advances. Peak IOPS looks good on a slide, but <strong>QD1 p99 latency</strong> is what applications actually feel.</li><li><strong>Zero loss of acknowledged writes on power failure.</strong> If an application receives <code>OK</code> for a write and the storage node loses power a microsecond later, those bytes must still exist. That eliminates acknowledging writes from memory buffers and forces at least one network hop plus durable device writes inside every write&#x27;s critical path.</li><li><strong>Continuous online operations.</strong> At scale, replacing failed drives, adding nodes, rebalancing capacity, scrubbing bit-rot, and upgrading software happen constantly. None of them can pause client workloads.</li></ol>
+<p>Systems optimised solely for speed acknowledge writes into volatile RAM before hitting disk. Systems optimised solely for consistency often funnel traffic through a central lock or metadata master that turns upgrades into outages. Raptyra keeps durability strict, removes the central broker from I/O, and documents the exact physical and protocol trade-offs it accepts (<a href="#15-limitations-and-non-goals">§15</a>).</p>
+<hr class="section-divider"/>
+<h2 id="3-architecture-data-plane-vs-control-plane">3. Architecture: data plane vs. control plane</h2>
+<aside class="callout callout-insight"><strong>In plain English:</strong> Two services handle your live storage traffic (the <strong>NVMe target</strong> and <strong>OSD</strong> daemons), while two separate services (<strong>Frontend</strong> and <strong>etcd</strong>) manage cluster maps, snapshots, and healing in the background. You can restart the entire control plane without dropping an active volume&#x27;s I/O.</aside>
+
+<figure class="diagram-card">
+  <div class="diagram-header">
+    <span class="diagram-badge">Architecture</span>
+    <span class="diagram-title">Data Plane vs. Off-Path Control Plane</span>
+  </div>
+  <svg viewBox="0 0 860 400" class="diagram-svg" role="img" aria-label="Raptyra Architecture: Host Initiator connects via NVMe/TCP to NVMe Targets and OSDs on the data path; Frontends and etcd remain strictly off the I/O path">
+    <defs>
+      <marker id="arrow-solid" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"/>
+      </marker>
+      <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)"/>
+      </marker>
+    </defs>
+
+    <!-- Data plane container -->
+    <rect x="20" y="20" width="820" height="205" rx="14" class="svg-zone-primary"/>
+    <text x="40" y="48" class="svg-zone-label svg-zone-label-accent">HOT DATA PLANE  -  ALWAYS IN THE I/O PATH</text>
+
+    <!-- Client box -->
+    <rect x="44" y="72" width="215" height="126" rx="10" class="svg-box"/>
+    <text x="151" y="102" text-anchor="middle" class="svg-box-title">Host / VM / K8s Node</text>
+    <text x="151" y="126" text-anchor="middle" class="svg-box-sub">Linux NVMe/TCP Multipath</text>
+    <text x="151" y="146" text-anchor="middle" class="svg-box-code">/dev/nvmeXn1</text>
+    <rect x="78" y="162" width="146" height="22" rx="11" class="svg-pill"/>
+    <text x="151" y="177" text-anchor="middle" class="svg-pill-text">Zero client agent</text>
+
+    <!-- Arrow Host -> Target -->
+    <line x1="259" y1="135" x2="328" y2="135" stroke="var(--accent)" stroke-width="2.5" marker-end="url(#arrow-solid)"/>
+    <text x="294" y="118" text-anchor="middle" class="svg-edge-label">NVMe/TCP</text>
+    <text x="294" y="154" text-anchor="middle" class="svg-edge-sub">round-robin</text>
+
+    <!-- NVMe Target box -->
+    <rect x="332" y="72" width="225" height="126" rx="10" class="svg-box svg-box-accent"/>
+    <text x="444" y="102" text-anchor="middle" class="svg-box-title">NVMe Targets</text>
+    <text x="444" y="124" text-anchor="middle" class="svg-box-code">NVMe/TCP Protocol</text>
+    <text x="444" y="146" text-anchor="middle" class="svg-box-sub">One per storage node</text>
+    <text x="444" y="165" text-anchor="middle" class="svg-box-sub">LBA → 4 MiB object hash</text>
+    <text x="444" y="183" text-anchor="middle" class="svg-box-sub">Ranked reads, quorum &amp; ACLs</text>
+
+    <!-- Arrow Target -> OSD -->
+    <line x1="557" y1="135" x2="626" y2="135" stroke="var(--accent)" stroke-width="2.5" marker-end="url(#arrow-solid)"/>
+    <text x="592" y="118" text-anchor="middle" class="svg-edge-label">W=2 of 3</text>
+    <text x="592" y="154" text-anchor="middle" class="svg-edge-sub">parallel</text>
+
+    <!-- OSD box -->
+    <rect x="630" y="72" width="190" height="126" rx="10" class="svg-box svg-box-accent"/>
+    <text x="725" y="102" text-anchor="middle" class="svg-box-title">OSDs (Storage Daemons)</text>
+    <text x="725" y="124" text-anchor="middle" class="svg-box-code">NVMe Flash Engine</text>
+    <text x="725" y="146" text-anchor="middle" class="svg-box-sub">One daemon per NVMe disk</text>
+    <text x="725" y="165" text-anchor="middle" class="svg-box-sub">AES-256-XTS · HMAC · WAL</text>
+    <text x="725" y="183" text-anchor="middle" class="svg-box-sub">Peer replication &amp; reads</text>
+
+    <!-- Control plane container -->
+    <rect x="20" y="252" width="820" height="128" rx="14" class="svg-zone-muted"/>
+    <text x="40" y="280" class="svg-zone-label">CONTROL PLANE  -  STRICTLY OFF THE DATA PATH (REBOOTS NEVER DROP I/O)</text>
+
+    <!-- Frontend box -->
+    <rect x="230" y="295" width="260" height="70" rx="10" class="svg-box"/>
+    <text x="360" y="321" text-anchor="middle" class="svg-box-title">Frontends (HTTPS API &amp; RPC)</text>
+    <text x="360" y="344" text-anchor="middle" class="svg-box-sub">Volumes, snapshots, sharded scrub / rebuild / GC</text>
+
+    <!-- etcd box -->
+    <rect x="550" y="295" width="250" height="70" rx="10" class="svg-box"/>
+    <text x="675" y="321" text-anchor="middle" class="svg-box-title">etcd Quorum</text>
+    <text x="675" y="344" text-anchor="middle" class="svg-box-sub">Cluster map, volumes, snapshots, leases</text>
+
+    <!-- Dashed arrows -->
+    <line x1="490" y1="330" x2="546" y2="330" stroke="var(--text-muted)" stroke-width="1.8" stroke-dasharray="4 4" marker-end="url(#arrow-muted)" marker-start="url(#arrow-muted)"/>
+    <path d="M 380 295 L 380 202" fill="none" stroke="var(--text-muted)" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow-muted)"/>
+    <text x="372" y="242" text-anchor="end" class="svg-edge-sub">Cluster map updates</text>
+    <path d="M 460 295 L 680 202" fill="none" stroke="var(--text-muted)" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow-muted)"/>
+    <text x="625" y="242" text-anchor="middle" class="svg-edge-sub">Paced scrub / rebuild / GC</text>
+  </svg>
+  <figcaption>Guest reads and writes flow exclusively across the top row. Frontends and <code>etcd</code> push maps and pace background healing asynchronously.</figcaption>
+</figure>
+
+<h3 id="31-four-focused-components">3.1 Four focused components</h3>
+<div class="table-wrap"><table><thead><tr><th>Component</th><th>Role</th><th>On the Data Path?</th></tr></thead><tbody><tr><td><strong>NVMe Target</strong></td><td>Terminates NVMe/TCP (<code>:4422</code>), enforces host ACLs &amp; QoS, maps block LBAs to <code>4 MiB</code> objects, and drives quorum writes and ranked majority-first reads with ANA multipath. One per storage node.</td><td><strong>Yes</strong></td></tr><tr><td><strong>OSD</strong></td><td>Owns a single physical disk. Enforces per-object write ordering, IEEE 1619 AES-256-XTS + HMAC-SHA-256 encryption, <code>io_uring</code> group-commit durability, per-OSD overlay WAL, cold compaction, and peer replication.</td><td><strong>Yes</strong></td></tr><tr><td><strong>Frontend</strong></td><td>Control plane: manages volumes and snapshots, serves the HTTPS management API, and executes sharded rebuild, scrub, and garbage collection.</td><td><strong>No</strong></td></tr><tr><td><strong>etcd</strong></td><td>Strongly consistent metadata store for volumes, snapshots, OSD maps, leases, and cluster configuration.</td><td><strong>No</strong></td></tr></tbody></table></div>
+<p>If every frontend and <code>etcd</code> node goes down simultaneously, <strong>active guest I/O keeps running uninterrupted</strong>. Only control-plane mutations (creating volumes, taking snapshots) and background healing pause until the control plane recovers.</p>
+<h3 id="32-objects-and-deterministic-placement">3.2 Objects and deterministic placement</h3>
+<p>Every volume is sliced into fixed <strong><code>4 MiB</code> objects</strong>. Rather than keeping a giant centralized lookup table that every I/O must query, Raptyra computes each object&#x27;s replica locations deterministically using a <strong>topology-aware weighted rendezvous hash</strong> over the versioned cluster map:</p>
+<ul><li><strong>Zero metadata lookup on I/O:</strong> Targets, OSDs, and frontends independently compute the exact same replica set for any <code>(volume, object)</code> from the cached cluster map.</li><li><strong>Minimal data movement on disk changes:</strong> Unlike <code>hash(obj) % N</code> (which reshuffles nearly the entire cluster whenever a drive is added or removed), rendezvous hashing moves <strong>only the fraction belonging to the added or removed disk</strong> (<code>~1/K</code> in a <code>K</code>-disk cluster).</li><li><strong>Topology &amp; capacity awareness:</strong> Weights accommodate mixed disk sizes, deliberate overrides drain drives smoothly, and failure-domain constraints prevent placing two replicas on the same node, rack, or zone.</li></ul>
+<h3 id="33-why-metadata-stays-small">3.3 Why metadata stays small</h3>
+<p><code>etcd</code> stores only coarse-grained state - volumes, snapshot definitions, the OSD map, and configuration - never per-4 KB block pointers or per-object locations. Heartbeats and status updates are batched and throttled: at 1,000+ disks, naive per-heartbeat etcd writes saturate metadata quorum long before physical disks run out of IOPS. Keeping <code>etcd</code> small and off the data path removes that scaling cliff entirely.</p>
+<hr class="section-divider"/>
+<h2 id="4-data-path-and-durability-model">4. Data path and durability model</h2>
+<aside class="callout callout-insight"><strong>In plain English:</strong> Writes finish in one primary hop + parallel peer replication once a quorum is safely on disk (<code>2 of 3</code>), using per-OSD group-commit <code>fdatasync</code> (or optional staged writes for low-latency small writes). Healthy <code>RF=3</code> reads use ranked majority-first steering - reading bytes from the 2 fastest/closest replicas and checking only RAM version metadata on the 3rd - so a read never sees stale data after failover without paying 3 disk reads.</aside>
+
+<figure class="diagram-card">
+  <div class="diagram-header">
+    <span class="diagram-badge">Replication &amp; Consistency</span>
+    <span class="diagram-title">Quorum Write (N=3, W=2) vs. Majority Read</span>
+  </div>
+  <svg viewBox="0 0 860 320" class="diagram-svg" role="img" aria-label="Synchronous Quorum Write N=3 W=2 completes after primary and one peer flush; Majority Read queries all replicas in parallel">
+    <defs>
+      <marker id="dp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"/>
+      </marker>
+      <marker id="dp-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--green)"/>
+      </marker>
+    </defs>
+
+    <!-- Left column: Write path -->
+    <rect x="16" y="16" width="484" height="288" rx="12" class="svg-zone-primary"/>
+    <text x="34" y="42" class="svg-zone-label svg-zone-label-accent">WRITE PATH · ACK AT QUORUM (2 OF 3 DURABLE)</text>
+
+    <!-- Step 1 -->
+    <rect x="34" y="64" width="110" height="52" rx="8" class="svg-box"/>
+    <text x="89" y="87" text-anchor="middle" class="svg-box-title">1. Target</text>
+    <text x="89" y="104" text-anchor="middle" class="svg-box-sub">Hash → Primary</text>
+
+    <line x1="144" y1="90" x2="184" y2="90" stroke="var(--accent)" stroke-width="2" marker-end="url(#dp-arrow)"/>
+
+    <!-- Step 2 -->
+    <rect x="188" y="64" width="132" height="52" rx="8" class="svg-box svg-box-accent"/>
+    <text x="254" y="87" text-anchor="middle" class="svg-box-title">2. Primary OSD</text>
+    <text x="254" y="104" text-anchor="middle" class="svg-box-sub">Epoch + serialize</text>
+
+    <!-- Fan out to 3 disks -->
+    <line x1="254" y1="116" x2="112" y2="164" stroke="var(--accent)" stroke-width="2" marker-end="url(#dp-arrow)"/>
+    <line x1="254" y1="116" x2="254" y2="164" stroke="var(--accent)" stroke-width="2" marker-end="url(#dp-arrow)"/>
+    <line x1="254" y1="116" x2="404" y2="164" stroke="var(--text-muted)" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"/>
+
+    <rect x="44" y="168" width="134" height="54" rx="8" class="svg-box svg-box-green"/>
+    <text x="111" y="191" text-anchor="middle" class="svg-box-title">Primary Disk</text>
+    <text x="111" y="210" text-anchor="middle" class="svg-pill-green-text">Flushed (#1)</text>
+
+    <rect x="188" y="168" width="134" height="54" rx="8" class="svg-box svg-box-green"/>
+    <text x="255" y="191" text-anchor="middle" class="svg-box-title">Peer OSD 2</text>
+    <text x="255" y="210" text-anchor="middle" class="svg-pill-green-text">Flushed (#2)</text>
+
+    <rect x="336" y="168" width="144" height="54" rx="8" class="svg-box"/>
+    <text x="408" y="191" text-anchor="middle" class="svg-box-title">Peer OSD 3</text>
+    <text x="408" y="210" text-anchor="middle" class="svg-box-sub">Converges async</text>
+
+    <!-- Quorum banner -->
+    <rect x="44" y="242" width="436" height="44" rx="8" class="svg-banner-green"/>
+    <text x="262" y="269" text-anchor="middle" class="svg-banner-green-text">Quorum reached (2 / 3 durable on flash) → NVMe Write ACK to Host</text>
+
+    <!-- Right column: Read path -->
+    <rect x="518" y="16" width="326" height="288" rx="12" class="svg-zone-muted"/>
+    <text x="536" y="42" class="svg-zone-label">READ PATH · MAJORITY CONFIRMED</text>
+
+    <rect x="540" y="64" width="282" height="52" rx="8" class="svg-box"/>
+    <text x="681" y="87" text-anchor="middle" class="svg-box-title">2 ranked data reads + 1 version</text>
+    <text x="681" y="104" text-anchor="middle" class="svg-box-sub">Demotes slow/rebuilding OSDs to RAM check</text>
+
+    <line x1="681" y1="116" x2="681" y2="148" stroke="var(--accent)" stroke-width="2" marker-end="url(#dp-arrow)"/>
+
+    <rect x="540" y="152" width="282" height="66" rx="8" class="svg-box svg-box-accent"/>
+    <text x="681" y="177" text-anchor="middle" class="svg-box-title">Majority confirmed + hedging</text>
+    <text x="681" y="198" text-anchor="middle" class="svg-box-sub">Closes stale-primary window after</text>
+    <text x="681" y="212" text-anchor="middle" class="svg-box-sub">failover; hedges tail stalls to 3rd</text>
+
+    <rect x="540" y="242" width="282" height="44" rx="8" class="svg-box"/>
+    <text x="681" y="262" text-anchor="middle" class="svg-box-title">QD1 Read: 179 µs p50</text>
+    <text x="681" y="278" text-anchor="middle" class="svg-box-sub">Zero disk read on 3rd replica</text>
+  </svg>
+  <figcaption>Acknowledging at <code>W=2</code> survives any single disk or node power failure while avoiding tail stalls from the slowest third replica.</figcaption>
+</figure>
+
+<h3 id="41-quorum-writes-w-2-at-n-3">4.1 Quorum writes (<code>W = 2</code> at <code>N = 3</code>)</h3>
+<ol><li>The NVMe target hashes the LBA&#x27;s <code>4 MiB</code> object to find its replica set and <strong>primary OSD</strong>.</li><li>The primary assigns a monotonic 64-bit epoch&#x27;d object version <code>(epoch, counter, tiebreak)</code>, serializes the write onto the object&#x27;s sharded <code>io_uring</code> worker, persists locally via the per-OSD <strong>Group-Commit Flush Coordinator</strong> (<code>fdatasync</code> coalesced across concurrent workers with zero QD1 delay), and forwards to peer replicas in parallel.</li><li>As soon as a <strong>quorum</strong> (<code>W = ⌊N/2⌋ + 1</code>, so <code>W = 2</code> for <code>N = 3</code>) has written durably to disk, the primary acknowledges the target, which completes the host&#x27;s NVMe command.</li><li>Any remaining lagging replica converges asynchronously off the critical path (with same-object straggler isolation). Uncompressed volumes without snapshots can also opt into <code>--staged-writes</code> so the target stages <code>&lt;= 64 KiB</code> payloads directly onto followers in parallel with the primary.</li></ol>
+<p>Because a cluster epoch dominates version comparison, Raptyra orders writes cleanly across primary failovers without depending on synchronized wall clocks. And because per-object writes execute on a single serialized worker, interleaved corruption inside an object is impossible by construction.</p>
+<p><strong>Honest engineering trade-off:</strong> Under load on a 3-replica volume, the third replica can temporarily be one version behind the two replicas that formed quorum. That is a normal transient state - never a bug - and monitoring treats it accordingly.</p>
+<h3 id="42-ranked-majority-first-reads-hedging">4.2 Ranked majority-first reads &amp; hedging</h3>
+<p>On a replicated volume, Raptyra guarantees linearizable reads - never returning data older than an acknowledged write even immediately after a primary handover - while avoiding unnecessary 3-way disk read amplification on healthy <code>N=3</code> clusters:</p>
+<ol><li><strong>Latency-ranked selection:</strong> On 63 of 64 turns, the NVMe target scores replicas by locality (preferring local-node OSDs), recent EWMA RTT, and in-flight queue depth, demoting any recovering or fail-slow OSD automatically (and rotating on 1 of 64 turns to keep EWMA fresh).</li><li><strong>2 byte reads + 1 zero-disk version check:</strong> The target issues data <code>Read</code> requests to the <strong>2 best-ranked replicas</strong> and a lightweight RAM-only <code>GetReadVersion</code> query (zero disk I/O) to the <strong>3rd replica</strong>. Once the two data reads agree at the newest version confirmed by the third, the read completes immediately.</li><li><strong>Cross-replica hedging:</strong> If one byte reader and the version-only third agree while the second byte reader stalls past a dynamic tail threshold (<code>&lt;= 128 KiB</code> reads), the target hedges a byte read to the third replica so a single slow disk does not dominate tail latency.</li></ol>
+<p><em>(Note: the earlier baseline benchmark in <a href="#7-performance-and-benchmark-disclosures">§7</a> was recorded before ranked 2+1 read steering was introduced, when <code>QD32 × 4</code> reads issued 3 full disk reads per host read.)</em></p>
+<h3 id="43-dual-parity-reed-solomon-erasure-coding">4.3 Dual-parity Reed–Solomon erasure coding (<code>EC22</code>, <code>EC42</code>, <code>EC82</code>)</h3>
+<p>Alongside synchronous replication, volumes on clusters with <code>5+</code>, <code>6+</code>, or <code>10+</code> distinct storage hosts can select <strong>systematic Vandermonde Reed–Solomon erasure coding</strong> (<code>EC22</code> <code>2+2</code> at <code>2.00×</code> raw overhead, <code>EC42</code> <code>4+2</code> at <code>1.50×</code>, or <code>EC82</code> <code>8+2</code> at <code>1.25×</code>), tolerating <strong>up to 2 simultaneous host failures</strong>:</p>
+<ol><li><strong>5-voter Placement Group Raft consensus:</strong> <code>64</code> partitioned 5-voter Raft Placement Groups (<code>3</code>-of-<code>5</code> durable quorum across <code>5</code> distinct hosts) linearize multi-target NVMe/TCP multipath stripe manifest updates in an immutable OSD extent arena (<code>EcArena</code>), eliminating RAID-5/6 write holes and stale-writer overwrites.</li><li><strong>Systematic <code>1-RTT</code> cell reads &amp; <code>12 KiB</code> subtractive row updates:</strong> Each <code>4 MiB</code> stripe splits into <code>4 KiB</code> row cells across <code>n = k + 2</code> distinct failure domains (<code>distinct-hosts</code>, <code>max-two-per-rack</code>, or <code>distinct-racks</code>). Healthy small reads fetch a single systematic cell in <code>1</code> OSD round trip (verified via CRC32 and per-cell <code>AES-256-GCM</code> when encryption is enabled); small <code>4 KiB</code> overwrites append <code>1</code> data cell + <code>2</code> parity cells (<code>12 KiB</code>) as immutable row overrides before background full-stripe compaction, while Linux initiators tuned with <code>queue/max_sectors_kb = 4096</code> coalesce sequential writes into single-pass <code>4 MiB</code> full stripes.</li></ol>
+<hr class="section-divider"/>
+<h2 id="5-data-integrity-and-self-healing">5. Data integrity and self-healing</h2>
+<aside class="callout callout-insight"><strong>In plain English:</strong> Hardware redundancy saves you when a disk dies; Raptyra&#x27;s background scrub saves you when a disk lies.</aside>
+<p>Replication alone only protects against crash failures (<code>fail-stop</code>). It does not catch silent bit-rot, firmware miswrites, or subtle divergence after partial failures. Raptyra treats silent corruption as a first-class engineering problem:</p>
+<h3 id="51-content-scrub-with-proof-based-self-healing">5.1 Content scrub with proof-based self-healing</h3>
+<ul><li><strong>Compares actual bytes, not just version numbers:</strong> Background scrub reads object data on every replica and hashes content on the <strong>OSDs themselves</strong> across <code>256</code> volume buckets, sending only compact hashes over the network while maintaining strict per-OSD coverage watermarks (<code>raptyra_scrub_coverage_age_seconds</code>).</li><li><strong>Proof-based repair only (no blind overwrites):</strong> Automated repair runs only when verifiable causal proof exists - version lag, written-bitmap hole proof, per-sector version provenance, or strictly gated majority adoption on same-causal-version <code>RF &gt;= 3</code> splits with a verified non-empty majority. Blind majority overwrites (<code>--force-repair</code>) are disabled; unprovable conflicts are left untouched and raise an <strong>unrepairable divergence</strong> alert for operator triage.</li><li><strong>Paced against client I/O:</strong> Scrub runs per-OSD under strict rate limits (default <code>50 MB/s</code> per OSD) and yields to guest traffic so operators never have to disable it during business hours.</li></ul>
+<h3 id="52-self-healing-loops">5.2 Self-healing loops</h3>
+<div class="table-wrap"><table><thead><tr><th>Mechanism</th><th>Trigger</th><th>What it does</th></tr></thead><tbody><tr><td><strong>Rebuild</strong></td><td>An OSD rejoins after downtime</td><td>Brings stale objects current from peers <strong>before</strong> the OSD can accept primary duty or serve reads.</td></tr><tr><td><strong>Placement Audit</strong></td><td>Map change or missed write</td><td>Finds under-replicated or misplaced objects against the current cluster map and restores full <code>N</code> replicas.</td></tr><tr><td><strong>Garbage Collection</strong></td><td>Volume/snapshot/clone deletes</td><td>Reclaims orphaned <code>4 MiB</code> object slots using compact range-encoded valid-object sets.</td></tr><tr><td><strong>Content Scrub</strong></td><td>Continuous background schedule</td><td>Detects byte-level divergence via OSD-side hashing and performs proof-based repair.</td></tr></tbody></table></div>
+<h3 id="53-per-sector-encryption-crcs-and-fault-isolation">5.3 Per-sector AES-256-XTS encryption, HMAC-SHA-256, CRCs, and fault isolation</h3>
+<ul><li><strong>IEEE 1619 AES-256-XTS per <code>4 KiB</code> sector</strong> (with domain-separated tweaks separating plaintext and compressed-blob sectors) encrypts all user data at rest across data disks and per-OSD overlay WALs, hardware-accelerated via AES-NI.</li><li><strong>128-bit HMAC-SHA-256</strong> (hardware SHA-NI/AVX2 via <code>ring</code>) authenticates every encrypted compressed blob fail-closed before decompression, while on-disk key fingerprint guards (<code>osd-&lt;id&gt;.enc.fp</code>) prevent booting an OSD with a mismatched key.</li><li><strong>Object headers carry CRCs and per-sector versions (<code>SECVER</code>)</strong>, allowing Raptyra to distinguish <em>&quot;this replica is merely behind&quot;</em> from <em>&quot;this replica&#x27;s bytes are corrupt&quot;</em> - the distinction that makes automated healing safe.</li><li><strong>Uncertain-image quarantine:</strong> If an underlying disk write failure leaves an object&#x27;s stored image uncertain on a disk, the storage daemon isolates that object and blocks automated rollouts on that node until verified - alerting operators explicitly rather than risking silent corruption.</li></ul>
+<hr class="section-divider"/>
+<h2 id="6-feature-reference">6. Feature reference</h2>
+<h3 id="61-volumes-data-services">6.1 Volumes &amp; data services</h3>
+<div class="table-wrap"><table><thead><tr><th>Capability</th><th>Specification</th></tr></thead><tbody><tr><td><strong>Capacity &amp; Geometry</strong></td><td>Thin-provisioned volumes (<code>512 B</code>–<code>64 TiB</code>) built on <code>4 MiB</code> internal objects/stripes and <code>4 KiB</code> sectors/cells</td></tr><tr><td><strong>Online Expansion</strong></td><td>Grow live online (<code>O(1)</code> on both replicated and erasure-coded volumes; online shrink is not supported)</td></tr><tr><td><strong>Protection Modes</strong></td><td>Replicated <code>RF &gt;= 1</code> (<code>1–5</code> standard, default <code>3</code>) <strong>or</strong> dual-parity Reed–Solomon <code>EC22</code> (<code>2+2</code>), <code>EC42</code> (<code>4+2</code>), <code>EC82</code> (<code>8+2</code>) across <code>distinct-hosts</code>, <code>max-two-per-rack</code>, or <code>distinct-racks</code></td></tr><tr><td><strong>Compression</strong></td><td><code>none</code>, <code>lz4</code>, or <code>zstd</code> chosen at creation on replicated volumes (immutable afterwards); hot-write WAL overlays + cold sub-slot packing</td></tr><tr><td><strong>Encryption at Rest</strong></td><td>Cluster-wide IEEE 1619 AES-256-XTS per <code>4 KiB</code> sector + 128-bit HMAC-SHA-256 on replicated volumes, and per-cell <code>AES-256-GCM</code> AEAD on erasure-coded extents</td></tr><tr><td><strong>Per-Volume QoS</strong></td><td>Independent IOPS and bandwidth caps, adjustable live online (enforced per NVMe target)</td></tr><tr><td><strong>Host Access Control</strong></td><td>Per-volume host NQN ACLs (<code>open</code>, <code>deny-all</code> default, or explicit allowlist), enforced immediately at targets</td></tr><tr><td><strong>Space Reclamation</strong></td><td>Thin allocation via <code>written_bitmap</code>; capacity reclaimed on volume/snapshot delete + GC, over-replica cleanup, and cold compression (targets advertise <code>ONCS=0</code>, no guest TRIM/DISCARD)</td></tr><tr><td><strong>Access Semantics</strong></td><td>Single-writer for standard filesystems (<code>ext4</code>/<code>xfs</code>); multi-host simultaneous attach supported for raw block / cluster filesystems (<code>RWX</code> raw <code>Block</code> in CSI, <code>multiattach</code> in Cinder)</td></tr></tbody></table></div>
+<h3 id="62-snapshots-clones-and-disaster-recovery-backup">6.2 Snapshots, clones, and disaster-recovery backup</h3>
+<ul><li><strong>Instant Copy-on-Write Snapshots:</strong> Zero-copy point-in-time snapshots that can be deleted in <strong>any order</strong>.</li><li><strong>Writable Clones:</strong> Spin up full read/write volumes from any snapshot or existing PVC/volume for testing, staging, or migrations.</li><li><strong>Verified Export &amp; Incremental Backup:</strong> Export snapshots to self-contained, per-record checksummed files for off-cluster backup, ship <strong>incremental deltas</strong> between snapshots, and restore into new volumes or apply deltas in place (corrupted archives fail validation before committing).</li></ul>
+<h3 id="63-cluster-lifecycle-observability">6.3 Cluster lifecycle &amp; observability</h3>
+<ul><li><strong>Cluster Operations:</strong> Online OSD addition/removal with automatic lowest-free OSD ID reuse, weighted draining before disk replacement, automatic fail-slow drive isolation and primary diversion, rack/zone placement rules, <code>cleanup-over-replicas</code>, and convergence-gated rolling upgrades.</li><li><strong>Observability Suite:</strong></li><li>Single-command cluster health summary covering capacity, placement convergence, recovery state, reserve headroom, and scrub status.</li><li><strong>Prometheus metrics</strong> covering cluster health, per-OSD capacity/RTT/errors, per-target NVMe IOPS/latency, per-volume throughput &amp; microsecond latency histograms, scrub progress, and recovery rates - paired with prebuilt <strong>Grafana dashboards</strong>.</li><li><strong>HTTPS REST API &amp; Web UI</strong> for scripted automation and fleet management. See <a href="https://raptyra.com/docs">Raptyra Documentation</a>.</li></ul>
+<hr class="section-divider"/>
+<h2 id="7-performance-and-benchmark-disclosures">7. Performance and benchmark disclosures</h2>
+<aside class="callout callout-insight"><strong>In plain English:</strong> Honest storage benchmarks publish the test hardware, queue depth, preconditioning, and bottlenecks alongside the numbers. With <code>N=3</code> durable replication, Raptyra delivers <strong>179–241 µs</strong> median QD1 latency (dropping to <strong>186 µs write p50</strong> when both client and servers disable deep CPU C-states) and <strong>214 K write IOPS</strong> from one client.</aside>
+<h3 id="71-verified-test-bed">7.1 Verified test bed</h3>
+<div class="table-wrap"><table><thead><tr><th>Component</th><th>Configuration</th></tr></thead><tbody><tr><td><strong>Storage Cluster</strong></td><td>3 storage nodes, <strong>9 OSDs</strong> (3 per node)</td></tr><tr><td><strong>Storage Hardware</strong></td><td>2 × Intel Xeon Gold 6542Y (44–46 threads), 250 GB RAM, Dell Ent NVMe PM1733a RI 15.36 TB (<code>125.7 TB</code> raw)</td></tr><tr><td><strong>Storage Network</strong></td><td>2 × 25 GbE LACP per storage node, MTU 9000, Ubuntu 24.04 (Linux 6.8)</td></tr><tr><td><strong>Durability &amp; Security</strong></td><td><code>N = 3, W = 2</code> synchronous quorum, <strong>AES-256 encryption at rest enabled</strong></td></tr><tr><td><strong>Benchmark Client</strong></td><td>1 host (2 × Xeon Silver 4314, 2 × 10 GbE LACP MTU 9000, Linux 6.8), NVMe/TCP multipath <code>round-robin</code> across 3 targets</td></tr></tbody></table></div>
+<h3 id="72-full-methodology-disclosures">7.2 Full methodology &amp; disclosures</h3>
+<p>All benchmarks used <code>fio --direct=1 --ioengine=libaio --time_based --runtime=20 --ramp_time=5 --group_reporting --norandommap --randrepeat=0 --buffer_compress_percentage=50 --refill_buffers</code> across three workloads on 8 GiB, <code>N=3</code> volumes (reporting the median IOPS run across three alternating passes):</p>
+<ul><li><strong>4K random, QD1:</strong> <code>--bs=4k --iodepth=1 --numjobs=1 --size=8G</code></li><li><strong>4K random, QD32 × 4:</strong> <code>--bs=4k --iodepth=32 --numjobs=4 --size=8G</code></li><li><strong>1M sequential, QD8 × 4:</strong> <code>--bs=1M --iodepth=8 --numjobs=4 --size=2G --offset_increment=2G</code></li></ul>
+<p>Four conditions are disclosed explicitly rather than hidden:</p>
+<ol><li><strong>Full preconditioning:</strong> Every 8 GiB test volume was <strong>100 % pre-written</strong> before benchmarking so random reads never hit unallocated thin-provisioned space.</li><li><strong>Untuned client:</strong> Storage nodes ran with deep CPU idle C-states disabled, whereas the client left deep C-states enabled (~20 % extra QD1 latency).</li><li><strong>Encryption at rest was ON</strong> for every single measurement.</li><li><strong>Client NIC ceiling (<code>~15 Gb/s</code>):</strong> The client&#x27;s 2 × 10 GbE LACP bond hashes across 3 target IPs <code>2:1</code>, capping both 1 MiB sequential reads and writes at <strong>~1,770 MiB/s</strong> - measuring the client NIC rather than the cluster ceiling.</li></ol>
+<h3 id="73-results-uncompressed-vs-zstd-hot-plaintext-path-n-3">7.3 Results  -  Uncompressed vs. <code>zstd</code> (Hot / Plaintext Path, <code>N = 3</code>)</h3>
+
+<figure class="diagram-card">
+  <div class="diagram-header">
+    <span class="diagram-badge">Measured Latency</span>
+    <span class="diagram-title">4 KB Random QD1 Latency Breakdown (µs  -  Lower is Faster)</span>
+  </div>
+  <svg viewBox="0 0 860 250" class="diagram-svg" role="img" aria-label="Bar chart comparing 4KB QD1 latency across untuned read, untuned write, and host-tuned write workloads">
+    <!-- Grid lines -->
+    <line x1="250" y1="30" x2="250" y2="210" stroke="var(--border)" stroke-width="1"/>
+    <line x1="395" y1="30" x2="395" y2="210" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+    <line x1="540" y1="30" x2="540" y2="210" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+    <line x1="685" y1="30" x2="685" y2="210" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+    <line x1="830" y1="30" x2="830" y2="210" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+    <text x="250" y="228" text-anchor="middle" class="svg-axis">0 µs</text>
+    <text x="395" y="228" text-anchor="middle" class="svg-axis">100 µs</text>
+    <text x="540" y="228" text-anchor="middle" class="svg-axis">200 µs</text>
+    <text x="685" y="228" text-anchor="middle" class="svg-axis">300 µs</text>
+    <text x="830" y="228" text-anchor="middle" class="svg-axis">400 µs</text>
+
+    <!-- Row 1: Untuned Read -->
+    <text x="238" y="56" text-anchor="end" class="svg-box-title">4K Read QD1 (untuned client)</text>
+    <text x="238" y="72" text-anchor="end" class="svg-box-sub">N=3 · AES-256 on</text>
+    <rect x="250" y="42" width="431" height="14" rx="4" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1"/>
+    <rect x="250" y="58" width="260" height="14" rx="4" fill="var(--accent)"/>
+    <text x="689" y="53" class="svg-bar-val">p99: 297 µs</text>
+    <text x="518" y="69" class="svg-bar-val-strong">p50: 179 µs</text>
+
+    <!-- Row 2: Untuned Write -->
+    <text x="238" y="114" text-anchor="end" class="svg-box-title">4K Write QD1 (untuned client)</text>
+    <text x="238" y="130" text-anchor="end" class="svg-box-sub">N=3, W=2 · AES-256 on</text>
+    <rect x="250" y="100" width="525" height="14" rx="4" fill="var(--amber-soft)" stroke="var(--amber)" stroke-width="1"/>
+    <rect x="250" y="116" width="349" height="14" rx="4" fill="var(--amber)"/>
+    <text x="782" y="111" class="svg-bar-val">p99: 362 µs</text>
+    <text x="607" y="127" class="svg-bar-val-strong">p50: 241 µs</text>
+
+    <!-- Row 3: Host-tuned Write -->
+    <text x="238" y="172" text-anchor="end" class="svg-box-title">4K Write QD1 (host-tuned)</text>
+    <text x="238" y="188" text-anchor="end" class="svg-box-sub">C-states off + busy-poll (~120 µs RTT)</text>
+    <rect x="250" y="158" width="384" height="14" rx="4" fill="var(--green-soft)" stroke="var(--green)" stroke-width="1"/>
+    <rect x="250" y="174" width="270" height="14" rx="4" fill="var(--green)"/>
+    <text x="642" y="169" class="svg-bar-val">p99: 265 µs</text>
+    <text x="528" y="185" class="svg-bar-val-strong">p50: 186 µs</text>
+  </svg>
+  <figcaption>Dark bars indicate median (<code>p50</code>); light bars indicate 99th-percentile tail (<code>p99</code>). Tuning CPU C-states on both client and storage nodes cuts ~20% off QD1 write latency.</figcaption>
+</figure>
+
+<div class="table-wrap"><table><thead><tr><th>Workload</th><th>Uncompressed IOPS / BW</th><th>Uncompressed p50 / p99</th><th><code>zstd</code> IOPS / BW</th><th><code>zstd</code> p50 / p99</th></tr></thead><tbody><tr><td><strong>4K Random Write, QD1</strong></td><td>3,815 IOPS (<code>14.9 MiB/s</code>)</td><td><strong>241 µs / 362 µs</strong></td><td>3,825 IOPS (<code>14.9 MiB/s</code>)</td><td><strong>239 µs / 362 µs</strong></td></tr><tr><td><strong>4K Random Read, QD1</strong></td><td>4,992 IOPS (<code>19.5 MiB/s</code>)</td><td><strong>179 µs / 297 µs</strong></td><td>5,128 IOPS (<code>20.0 MiB/s</code>)</td><td><strong>179 µs / 285 µs</strong></td></tr><tr><td><strong>4K Random Write, QD32 × 4</strong></td><td><strong>214 K IOPS</strong> (<code>835 MiB/s</code>)</td><td>545 µs / 1.6 ms</td><td><strong>214 K IOPS</strong> (<code>836 MiB/s</code>)</td><td>537 µs / 1.6 ms</td></tr><tr><td><strong>4K Random Read, QD32 × 4</strong></td><td><strong>106 K IOPS</strong> (<code>415 MiB/s</code>)</td><td>301 µs / 4.8 ms</td><td><strong>107 K IOPS</strong> (<code>420 MiB/s</code>)</td><td>297 µs / 4.8 ms</td></tr><tr><td><strong>1M Seq Write, QD8 × 4</strong></td><td>1,769 (<code>1,771 MiB/s</code>*)</td><td>12.4 ms / 82 ms</td><td>1,769 (<code>1,771 MiB/s</code>*)</td><td>12.5 ms / 83 ms</td></tr><tr><td><strong>1M Seq Read, QD8 × 4</strong></td><td>1,770 (<code>1,771 MiB/s</code>*)</td><td>13.0 ms / 122 ms</td><td>1,770 (<code>1,771 MiB/s</code>*)</td><td>12.0 ms / 156 ms</td></tr></tbody></table></div>
+<p><em>\</em>Capped by the client host&#x27;s 2 × 10 GbE LACP bond (~15 Gb/s usable across 3 targets), not the storage cluster.*</p>
+<h3 id="74-why-compression-costs-nothing-while-data-is-hot-and-what-cold-first-touch-costs">7.4 Why compression costs nothing while data is hot (and what cold first-touch costs)</h3>
+<p>Raptyra uses a <strong>write-hot, compact-cold</strong> pipeline:</p>
+<ol><li>Incoming writes always land as plaintext - and overwrites to previously compacted cold objects land in the <strong>per-OSD overlay WAL</strong> (<code>/var/lib/raptyra/wal/osd-&lt;id&gt;/overlays.wal</code>, <code>4 GiB</code> / <code>1,008</code> slots default or up to <code>32 GiB</code> on a dedicated WAL SSD) - acknowledging at full plaintext speed (<code>239 µs</code> QD1 p50, <code>214 K</code> IOPS).</li><li>After an object sits untouched for <strong>1 hour</strong> and its OSD is idle, the background compactor compresses it (<code>lz4</code> <code>64 KiB</code> chunks or <code>zstd</code> <code>256 KiB</code> frames) into sub-slots (in this 50%-compressible test, <code>6,144</code> objects shrank from <code>24.4 GiB</code> to <code>16.2 GiB</code> across <code>4,094</code> slots).</li><li>Reading cold compacted data decodes only the needed chunks directly on the OSD event loop; after <strong>8 reads within a minute</strong>, the object promotes back to plaintext. Cold WAL overlays fold back automatically when idle (or urgently at <code>75%</code>/<code>90%</code> WAL pressure, spilling transparently to data-disk overlays at <code>100%</code>).</li></ol>
+<div class="table-wrap"><table><thead><tr><th>First-Touch of Cold Compacted Data</th><th><code>zstd</code> Cold Volume</th><th>Uncompressed Control</th></tr></thead><tbody><tr><td><strong>1M Sequential Read (4 GiB, QD8 × 4)</strong></td><td><code>1,750 MiB/s</code>*</td><td><code>1,766 MiB/s</code>*</td></tr><tr><td><strong>4K Random Read, QD1 (first 20 s)</strong></td><td><code>185 µs</code> p50 / <code>3.3 ms</code> p99 (<code>2,100 IOPS</code>)</td><td><code>173 µs</code> p50 / <code>281 µs</code> p99 (<code>5,294 IOPS</code>)</td></tr><tr><td><strong>4K Random Write, QD1 (first 20 s)</strong></td><td><code>247 µs</code> p50 / <code>18.2 ms</code> p99 (<code>1,935 IOPS</code>)</td><td><code>237 µs</code> p50 / <code>383 µs</code> p99 (<code>3,822 IOPS</code>)</td></tr></tbody></table></div>
+<p>Notice that <strong>median latency barely shifts</strong> (<code>185 µs</code> vs <code>173 µs</code>); the compression penalty lives strictly in the first-touch tail (<code>p99</code>) until hot objects promote back to plaintext.</p>
+<h3 id="75-where-the-microseconds-go-and-the-186-s-host-tuned-floor">7.5 Where the microseconds go (and the <code>186 µs</code> host-tuned floor)</h3>
+<p>A synchronous 4 KB QD1 write pays: <code>Network RTT (Initiator → Target → Primary → Peer) + Durable Local Primary Write + Durable Peer Write + Return Path</code>.</p>
+<p>On a separate quiet <strong>4-node cluster</strong> with deep CPU C-states disabled and busy-polling tuned on <strong>both the storage nodes and the client initiator</strong>, QD1 latency dropped significantly:</p>
+<div class="table-wrap"><table><thead><tr><th>4 KB Random Write, QD1 (4-node test cluster)</th><th>Untuned Client</th><th>Host-Tuned (Client + Storage)</th></tr></thead><tbody><tr><td><strong>p50 Latency</strong></td><td><code>231 µs</code></td><td><strong><code>186 µs</code></strong></td></tr><tr><td><strong>p99 Latency</strong></td><td><code>330 µs</code></td><td><strong><code>265 µs</code></strong></td></tr><tr><td><strong>IOPS</strong></td><td><code>4,358</code></td><td><strong><code>5,294</code></strong></td></tr></tbody></table></div>
+<p>Roughly <strong><code>120 µs</code></strong> of that <code>186 µs</code> floor is network round-trip time - physics, not software. The rest is durable flash persistence plus minimal thread hops.</p>
+<h3 id="76-performance-checklist-honest-benchmarking-rules">7.6 Performance checklist &amp; honest benchmarking rules</h3>
+<ul><li><strong>Workload placement:</strong> Use <strong>uncompressed</strong> volumes for databases and WALs; use <strong><code>lz4</code> / <code>zstd</code></strong> for VM images, root disks, and general filesystems. Both coexist on the same cluster.</li><li><strong>Scale out throughput:</strong> Connect initiators with <code>iopolicy=round-robin</code> across all targets so throughput scales linearly per target (<code>~71 K</code> 4K write IOPS per target observed in §7.3 before network or media limits).</li><li><strong>Benchmark carefully:</strong> Always use <code>--direct=1</code>, precondition 100 % of the tested region, report <code>p99</code> alongside <code>p50</code>, use <code>--group_reporting</code>, and verify host C-states (see <a href="https://raptyra.com/docs">Raptyra Documentation</a>).</li></ul>
+<hr class="section-divider"/>
+<h2 id="8-scalability">8. Scalability</h2>
+<aside class="callout callout-insight"><strong>In plain English:</strong> Data I/O scales horizontally by adding nodes. Unlike systems with a single background master, Raptyra also shards rebuild, scrub, and garbage collection across frontends - with flat per-disk memory usage.</aside>
+<ul><li><strong>Data-plane scaling:</strong> Every storage node adds an NVMe target, OSDs, and NIC bandwidth. No central node brokers I/O.</li><li><strong>Sharded control-plane maintenance:</strong> Frontends shard <strong>Scrub</strong> (by volume bucket), <strong>Rebuild</strong> (by OSD), and <strong>Garbage Collection</strong> (by OSD) deterministically from a lease-backed membership list - requiring <strong>zero per-item distributed locks</strong> in steady state.</li><li><strong>Global disk protection:</strong> When multiple frontends share work touching a disk, cluster-wide rate budgets are <strong>divided, not multiplied</strong>, protecting client I/O.</li></ul>
+<h3 id="measured-scaling-arithmetic-14-disk-cluster-vs-1200-disk-projection">Measured scaling arithmetic (<code>14-disk</code> cluster vs. <code>~1,200-disk</code> projection)</h3>
+<div class="table-wrap"><table><thead><tr><th>Scaling Metric</th><th>14 Disks (Measured)</th><th>~1,200 Disks (Projected)</th></tr></thead><tbody><tr><td><strong>GC sweep (single owner)</strong></td><td><code>14.2 s</code> (<code>≈ 1.01 s/disk</code>)</td><td><code>≈ 20 min</code></td></tr><tr><td><strong>GC sweep (sharded across <code>N</code> frontends)</strong></td><td> - </td><td><code>≈ 20 / N min</code></td></tr><tr><td><strong>Per-disk GC working memory</strong></td><td><code>~2.4 MB</code> (one disk at a time)</td><td><strong><code>~2.4 MB</code> (flat / constant)</strong></td></tr><tr><td><strong>Live valid-object set</strong></td><td><code>~10 KB</code> (range-encoded)</td><td>A few MB (tracks volumes/snapshots, not objects)</td></tr></tbody></table></div>
+<p><strong>Connection planning:</strong> NVMe/TCP opens <code>connections per target ≈ volumes × (initiator CPUs + 1)</code>. At hundreds of volumes, targets handle tens of thousands of sockets using standard Linux kernel connection-table tuning, while OSD-side peer connection pools remain bounded and shared.</p>
+<hr class="section-divider"/>
+<h2 id="9-availability-and-failure-behaviour">9. Availability and failure behaviour</h2>
+<aside class="callout callout-insight"><strong>In plain English:</strong> A dead disk, node, target, or frontend keeps volumes online. A returning disk cannot serve reads until it proves its objects are caught up.</aside>
+<div class="table-wrap"><table><thead><tr><th>Failure Scenario</th><th>Client I/O Impact</th><th>Automatic Recovery</th></tr></thead><tbody><tr><td><strong>Single Disk / OSD Failure</strong></td><td><strong>None</strong>  -  target routes around missing OSD (<code>W=2</code> quorum survives)</td><td>Automatic peer rebuild on return; placement audit re-replicates if permanently lost</td></tr><tr><td><strong>Fail-Slow / Degraded SSD</strong></td><td><strong>Isolated automatically</strong> (<code>&gt; 10 ms</code> and <code>&gt; 8×</code> cluster median for <code>2 min</code>)</td><td>Demoted to version-only reads, follower stragglers isolated, primary ownership atomically diverted (<code>FAILSLOW</code>)</td></tr><tr><td><strong>Full Storage Node Loss</strong></td><td><strong>None</strong>  -  topology-aware placement spreads replicas across nodes</td><td>Survives cleanly if <code>N</code> nodes/failure domains exist; heals when node returns or capacity shifts</td></tr><tr><td><strong>NVMe Target Crash</strong></td><td><strong>None</strong>  -  Linux NVMe multipath fails over to surviving targets</td><td>Reconnects automatically when target recovers</td></tr><tr><td><strong>Frontend Loss</strong></td><td><strong>None</strong>  -  frontends are off the I/O path</td><td>Lease expires and surviving frontends absorb its rebuild/scrub/GC shards</td></tr><tr><td><strong>etcd Quorum Loss</strong></td><td><strong>Active I/O continues</strong>; new volume/snapshot API mutations pause</td><td>Restoring etcd quorum resumes control-plane mutations</td></tr><tr><td><strong>Network Partition</strong></td><td>Minority side loses quorum and blocks writes (prevents split-brain)</td><td>Heals on reconnect; content scrub verifies byte convergence</td></tr></tbody></table></div>
+<p>Crucially, <strong>a rebuilding replica is barred from both reads and the primary role until convergence completes</strong>. Raptyra distinguishes <em>&quot;the process is back up&quot;</em> from <em>&quot;the disk is proven current and safe to trust&quot;</em>.</p>
+<hr class="section-divider"/>
+<h2 id="10-day-2-operations-and-rolling-upgrades">10. Day-2 operations and rolling upgrades</h2>
+<aside class="callout callout-insight"><strong>In plain English:</strong> Upgrades proceed one component at a time and refuse to touch the next disk until the cluster proves the current one has converged - no blind <code>sleep</code> timers.</aside>
+<ul><li><strong>Evidence-gated rolling upgrades:</strong> Before taking an OSD offline, traffic drains cleanly; after restart, the upgrade waits for verified replica and Placement Group convergence before advancing to the next OSD (and enforces unconditional CLI downgrade floors, including <code>&gt;= 1.8.81</code> across all daemons once the <code>/raptyra/ec_feature_floor</code> erasure-coding capability floor is armed). On a live 14-disk cluster under load, the per-disk convergence gate cleared in <strong><code>128–297 s</code></strong>.</li><li><strong>Online capacity changes:</strong> Add OSDs or nodes online (automatically claiming the lowest free OSD ID and local port <code>9001–9090</code>); weighted-drain disks before hardware replacement; run <code>cleanup-over-replicas</code> once placement settles.</li><li><strong>Actionable observability:</strong> Unified health checks and Prometheus metrics surface capacity, placement convergence, recovery throughput, reserve headroom, and unrepairable divergence cleanly. Step-by-step runbooks live at <a href="https://raptyra.com/docs">Raptyra Documentation</a>.</li></ul>
+<hr class="section-divider"/>
+<h2 id="11-space-efficiency-and-economics">11. Space efficiency and economics</h2>
+<aside class="callout callout-insight"><strong>In plain English:</strong> Sub-slot packing ensures compressed objects actually return free space in <code>1/8</code>-slot increments instead of trapping savings inside fixed 4 MB holes.</aside>
+<div class="table-wrap"><table><thead><tr><th>Mechanism</th><th>How it saves capacity</th></tr></thead><tbody><tr><td><strong>Thin Provisioning</strong></td><td>Only written <code>4 KiB</code> sectors allocate physical OSD slots (<code>written_bitmap</code>), not provisioned volume size.</td></tr><tr><td><strong>Sub-Slot Extent Packing</strong></td><td>Cold compressed <code>4 MiB</code> objects snap into <strong><code>1/8</code>, <code>1/4</code>, <code>1/2</code>, <code>2/3</code>, or <code>3/4</code></strong> of a slot (<code>~12%</code>, <code>25%</code>, <code>50%</code>, <code>67%</code>, <code>75%</code>; packing 3 objects per 2 slots at <code>2/3</code> and 4 per 3 at <code>3/4</code>). Objects compressing <code>&lt; 10%</code> or <code>&gt; 3.02 MiB</code> stay uncompressed to avoid wasted CPU.</td></tr><tr><td><strong>Per-OSD WAL Overlays &amp; Fold-Back</strong></td><td>Overwrites to cold compacted objects land in <code>/var/lib/raptyra/wal/osd-&lt;id&gt;/overlays.wal</code> (<code>4 GiB</code> default, up to <code>32 GiB</code> on a dedicated WAL SSD) so hot writes stay fast, then fold back automatically once cold or under WAL pressure.</td></tr><tr><td><strong>Space Reclamation (GC)</strong></td><td>Deleting volumes or snapshots reclaims orphaned <code>4 MiB</code> objects and <code>288 KiB</code> capture sub-slots automatically via background garbage collection (<code>global gc</code>). Guest <code>TRIM</code>/<code>DISCARD</code> is not advertised (<code>ONCS=0</code>).</td></tr><tr><td><strong>Packed Copy-on-Write Snapshots</strong></td><td>Snapshots share unchanged <code>4 MiB</code> objects and capture diverged pre-image sectors into compact <strong><code>288 KiB</code> packed sub-slots</strong> (<code>14</code> per extent, promoting to <code>4 MiB</code> above <code>64</code> sectors).</td></tr></tbody></table></div>
+<p><strong>Sizing rule of thumb:</strong> <code>Usable ≈ Raw ÷ N</code> before compression (so <code>150 TB</code> raw at <code>N=3</code> gives <code>~50 TB</code> usable prior to compression/thin savings). Always reserve at least <strong>one largest-disk equivalent of free capacity per node</strong> so self-healing has somewhere to re-replicate after a drive fails.</p>
+
+<figure class="diagram-card">
+  <div class="diagram-header">
+    <span class="diagram-badge">Space Efficiency</span>
+    <span class="diagram-title">Sub-Slot Extent Packing Reclaims Partial 4 MB Savings</span>
+  </div>
+  <svg viewBox="0 0 860 190" class="diagram-svg" role="img" aria-label="Diagram showing how 4 MB compressed objects pack into 1/8, 1/4, 1/2, 2/3, and 3/4 slot sizes instead of wasting full 4 MB blocks">
+    <!-- Uncompressed -->
+    <text x="24" y="42" class="svg-box-title">Uncompressed</text>
+    <text x="24" y="58" class="svg-box-sub">1 object = 1 full 4 MB slot</text>
+    <rect x="230" y="28" width="600" height="34" rx="6" class="svg-slot-full"/>
+    <text x="530" y="50" text-anchor="middle" class="svg-bar-val-strong">100% Slot (4.0 MB)</text>
+
+    <!-- Sub-slot tiers -->
+    <text x="24" y="102" class="svg-box-title">Sub-slot Tiers</text>
+    <text x="24" y="118" class="svg-box-sub">Packed into shared extents</text>
+    <rect x="230" y="88" width="75" height="34" rx="5" class="svg-slot-part"/>
+    <text x="267" y="109" text-anchor="middle" class="svg-slot-txt">1/8</text>
+    <rect x="313" y="88" width="150" height="34" rx="5" class="svg-slot-part"/>
+    <text x="388" y="109" text-anchor="middle" class="svg-slot-txt">1/4 (25%)</text>
+    <rect x="471" y="88" width="300" height="34" rx="5" class="svg-slot-part"/>
+    <text x="621" y="109" text-anchor="middle" class="svg-slot-txt">1/2 (50%)</text>
+
+    <!-- Multi-slot packing -->
+    <text x="24" y="158" class="svg-box-title">Extent Packing</text>
+    <text x="24" y="174" class="svg-box-sub">Zero stranded holes</text>
+    <rect x="230" y="142" width="292" height="34" rx="5" class="svg-slot-green"/>
+    <text x="376" y="163" text-anchor="middle" class="svg-pill-green-text">2/3 tier: 3 objects share 2 slots</text>
+    <rect x="534" y="142" width="296" height="34" rx="5" class="svg-slot-green"/>
+    <text x="682" y="163" text-anchor="middle" class="svg-pill-green-text">3/4 tier: 4 objects share 3 slots</text>
+  </svg>
+  <figcaption>Objects saving at least <code>10%</code> and fitting within <code>3.02 MiB</code> land in the tightest fitting tier (<code>1/8</code>, <code>1/4</code>, <code>1/2</code>, <code>2/3</code>, or <code>3/4</code>); incompressible data stays plaintext without wasting CPU.</figcaption>
+</figure>
+
+<hr class="section-divider"/>
+<h2 id="12-security">12. Security</h2>
+<div class="table-wrap"><table><thead><tr><th>Layer</th><th>Control</th></tr></thead><tbody><tr><td><strong>Encryption at Rest</strong></td><td><strong>IEEE 1619 AES-256-XTS per <code>4 KiB</code> sector</strong> + <strong>128-bit HMAC-SHA-256</strong> on replicated compressed blobs and <strong>per-cell <code>AES-256-GCM</code></strong> authenticated encryption on erasure-coded extents across all storage nodes, with on-disk key fingerprint verification (<code>osd-&lt;id&gt;.enc.fp</code>)</td></tr><tr><td><strong>Volume Access Control</strong></td><td>Per-volume host NQN ACLs (<code>open</code>, <code>deny-all</code>, or explicit allowlist) enforced directly at NVMe targets, updating live connections</td></tr><tr><td><strong>Network Isolation</strong></td><td>Clean separation of storage data fabric from management/control networks</td></tr><tr><td><strong>Management API</strong></td><td><strong>HTTPS</strong> with cluster-managed CA certificates and role-based JWT authorization (<code>viewer</code>, <code>operator</code>, <code>admin</code>)</td></tr></tbody></table></div>
+<hr class="section-divider"/>
+<h2 id="13-ecosystem-integrations">13. Ecosystem integrations</h2>
+<div class="table-wrap"><table><thead><tr><th>Platform</th><th>Integration Highlights</th></tr></thead><tbody><tr><td><strong>OpenStack Cinder (<code>1.3.4</code>)</strong></td><td>Boot, attach, and online-extend VMs on replicated and erasure-coded Raptyra volume types (<code>raptyra:ec_profile</code>, <code>raptyra:ec_domain_policy</code>), plus snapshot and clone workflows on replicated volumes</td></tr><tr><td><strong>Kubernetes CSI (<code>1.2.7</code>)</strong></td><td>Dynamic <code>PersistentVolumeClaim</code> provisioning (<code>replicas</code>/<code>compression</code> or <code>ecProfile</code>/<code>domainPolicy</code>), multipath attachment, online expansion (<code>allowVolumeExpansion: true</code> on both RF and EC), plus replicated snapshots and clones</td></tr><tr><td><strong>Bare Linux</strong></td><td>Standard <code>/dev/nvmeXn1</code> multipath devices (<code>nvme connect --keep-alive-tmo=2 --reconnect-delay=2 --ctrl-loss-tmo=-1</code> + <code>iopolicy=round-robin</code> + <code>max_sectors_kb=4096</code>) - no DKMS, FUSE, or custom kernel modules</td></tr><tr><td><strong>Prometheus &amp; Grafana</strong></td><td>Exporter metrics endpoint paired with prebuilt cluster Grafana dashboards</td></tr><tr><td><strong>REST API &amp; Web UI</strong></td><td>Scriptable HTTPS API and real-time management dashboard</td></tr></tbody></table></div>
+<p>Full integration guides are published at <a href="https://raptyra.com/docs">Raptyra Documentation</a>.</p>
+<hr class="section-divider"/>
+<h2 id="14-deployment-topology-sizing">14. Deployment topology &amp; sizing</h2>
+<div class="table-wrap"><table><thead><tr><th>Parameter</th><th>Minimum Floor</th><th>Production Recommendation</th></tr></thead><tbody><tr><td><strong>Storage Nodes</strong></td><td>3 for <code>RF=3</code>; 5 for <code>EC22</code> (<code>2+2</code>); 6 for <code>EC42</code> (<code>4+2</code>); 10 for <code>EC82</code> (<code>8+2</code>)</td><td><strong><code>4+</code></strong> (<code>RF=3</code>), <strong><code>5+</code></strong> (<code>EC22</code>), <strong><code>7+</code></strong> (<code>EC42</code>), <strong><code>11+</code></strong> (<code>EC82</code>) so a host outage leaves a rebuild spare</td></tr><tr><td><strong>Frontends / etcd</strong></td><td>3</td><td><strong>3 or 5</strong> (odd quorum)</td></tr><tr><td><strong>Replicas (<code>N</code>)</strong></td><td>3</td><td><strong>3</strong></td></tr><tr><td><strong>Storage Network</strong></td><td>10 GbE</td><td><strong>25 GbE+ redundant LACP</strong>, separate management &amp; storage networks</td></tr></tbody></table></div>
+<p>For firewall port tables, OS sysctl baselines, and installation instructions, see <a href="https://raptyra.com/docs">Raptyra Documentation</a>.</p>
+<hr class="section-divider"/>
+<h2 id="15-limitations-and-non-goals">15. Limitations and non-goals</h2>
+<p>A credible technical whitepaper draws sharp boundaries around what the system intentionally does <strong>not</strong> do:</p>
+<ul><li><strong>Block storage only:</strong> Not POSIX shared filesystem or S3 object storage. Volumes are single-writer (<code>ReadWriteOnce</code>) unless you run a cluster filesystem above them.</li><li><strong>Datacentre fabric, not WAN sync:</strong> Synchronous <code>W=2</code> quorum places network RTT inside every write; Raptyra targets low-latency datacentre networks, not multi-region WAN replication.</li><li><strong>No &quot;unsafe fast write&quot; mode:</strong> Acknowledging before durable quorum is intentionally absent.</li><li><strong>Serialized per-object writes:</strong> Ordering writes per <code>4 MiB</code> object guarantees consistency and caps peak throughput on a single <code>4 MiB</code> object.</li><li><strong>No guest TRIM/DISCARD (<code>ONCS=0</code>):</strong> NVMe targets intentionally advertise <code>ONCS=0</code> (no Dataset Management or Write Zeroes). Thin space is reclaimed via volume/snapshot deletion + GC, over-replica cleanup, and cold compression.</li><li><strong>Linearizable majority reads:</strong> Healthy <code>N=3</code> reads issue 2 ranked byte reads plus 1 RAM-only version check (<code>GetReadVersion</code>) to guarantee freshness across failovers - slightly higher total read fan-out than non-linearizable single-replica reads, in exchange for never serving stale data.</li><li><strong>Compression trade-offs:</strong> Cold compression saves substantial space via sub-slots, at the cost of tail latency on the first reads/writes of cold compressed objects; compression is immutable after volume creation.</li><li><strong>Grow-only volumes:</strong> Volumes support online growth, not shrinking.</li><li><strong>3 nodes is a floor, not a luxury target:</strong> Meaningful <code>N=3</code> failure domains require at least 3 independent nodes/racks, and 4+ nodes to re-replicate smoothly if one is lost long-term.</li></ul>
+<hr class="section-divider"/>
+<h2 id="16-design-principles">16. Design principles</h2>
+<p>Six engineering convictions explain nearly every line of Raptyra&#x27;s codebase:</p>
+<ol><li><strong>Keep the control plane off the data path.</strong> That single boundary makes live rebuilds, continuous scrubs, and rolling upgrades safe - and turns frontend failures into non-events.</li><li><strong>Fail closed on integrity, fail open on availability.</strong> When replicas split with no majority, never flip a coin - freeze repair and alert an operator. When scope is uncertain, widen verification rather than skipping silently.</li><li><strong>Prefer proof to timers.</strong> Upgrade gates wait for cryptographic/state evidence of convergence, not arbitrary sleep intervals.</li><li><strong>Keep overhead proportional to the work, not cluster size.</strong> Deterministic placement, range-encoded GC metadata, and lock-free frontend sharding keep memory flat from 14 to 1,200+ disks.</li><li><strong>A silent lie is worse than a loud error.</strong> Reporting <em>&quot;0 errors found&quot;</em> when a check could not run is treated as a severe defect.</li><li><strong>Repair must be provable.</strong> Automated healing only overwrites bytes when verifiable causal or version proof establishes which copy is authoritative; blind majority overwrites are refused.</li></ol>
+<hr class="section-divider"/>
+<h2 id="further-reading">Further reading</h2>
+<p>Full operator guides - installation, performance tuning, volume &amp; snapshot management, backup/restore, OpenStack Cinder, Kubernetes CSI, monitoring, security, and rolling upgrades - are available in the <a href="https://raptyra.com/docs">Raptyra Documentation</a>.</p>
+
+      <footer class="footer">
+        <span>Raptyra Distributed Block Storage · <a href="https://raptyra.com/docs">https://raptyra.com/docs</a></span>
+        <span>Native Linux NVMe/TCP · No proprietary client agent</span>
+      </footer>
+    </article>
+  </main>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const toggle = document.getElementById("theme-toggle");
+      const saved = localStorage.getItem("raptyra-wp-theme");
+      const preferredDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const initial = saved || (preferredDark ? "dark" : "light");
+
+      function applyTheme(theme) {
+        root.setAttribute("data-theme", theme);
+        toggle.textContent = theme === "dark" ? "Light mode" : "Dark mode";
+      }
+      applyTheme(initial);
+
+      toggle.addEventListener("click", () => {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        localStorage.setItem("raptyra-wp-theme", next);
+        applyTheme(next);
+      });
+
+      const bar = document.getElementById("read-progress");
+      window.addEventListener("scroll", () => {
+        const h = document.documentElement.scrollHeight - window.innerHeight;
+        bar.style.width = h > 0 ? Math.min(100, (window.scrollY / h) * 100) + "%" : "0%";
+      }, { passive: true });
+
+      const tocLinks = Array.from(document.querySelectorAll(".toc-list a"));
+      const sections = tocLinks.map(a => document.querySelector(a.getAttribute("href"))).filter(Boolean);
+      const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) {
+            tocLinks.forEach(l => l.classList.remove("active"));
+            const active = tocLinks.find(l => l.getAttribute("href") === "#" + entry.target.id);
+            if (active) active.classList.add("active");
+          }
+        });
+      }, { rootMargin: "-18% 0px -72% 0px" });
+      sections.forEach(s => observer.observe(s));
+    })();
+  </script>
+</body>
+</html>
